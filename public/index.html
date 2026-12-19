@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lipwa STK Push Bot</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #f1f5f9;
+      margin: 0;
+      padding: 24px;
+    }
+    .container {
+      max-width: 760px;
+      margin: 0 auto;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; }
+    .subtitle { color: #94a3b8; font-size: 0.9rem; margin-bottom: 20px; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; }
+    textarea, input {
+      width: 100%;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      color: #f8fafc;
+      padding: 10px;
+      font-size: 0.95rem;
+      margin-bottom: 14px;
+    }
+    textarea { min-height: 120px; font-family: monospace; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    button {
+      background: #22c55e;
+      color: #052e16;
+      border: none;
+      border-radius: 6px;
+      padding: 11px 18px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    button:hover { background: #16a34a; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .status-bar {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.85rem;
+      color: #94a3b8;
+      margin-bottom: 10px;
+    }
+    .logs {
+      background: #020617;
+      border-radius: 6px;
+      padding: 12px;
+      height: 280px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 0.8rem;
+      line-height: 1.5;
+    }
+    .log-ERROR { color: #f87171; }
+    .log-SUCCESS { color: #4ade80; }
+    .log-CALLBACK { color: #38bdf8; }
+    .log-INFO { color: #cbd5e1; }
+    .notice {
+      margin-top: 10px;
+      font-size: 0.85rem;
+      color: #facc15;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Lipwa STK Push Bot</h1>
+    <div class="subtitle">Rate-limited to 20 requests/minute (1 every 3 seconds) • All logs stream to Render</div>
+
+    <div class="card">
+      <form id="stkForm">
+        <label for="numbers">Mobile Numbers (one per line or comma-separated, e.g. 0712345678 or 254712345678)</label>
+        <textarea id="numbers" placeholder="0712345678&#10;254700000000" required></textarea>
+
+        <div class="row">
+          <div>
+            <label for="amount">Amount (KES)</label>
+            <input id="amount" type="number" min="1" value="100" required />
+          </div>
+          <div>
+            <label for="apiRef">Reference Prefix (optional)</label>
+            <input id="apiRef" type="text" placeholder="e.g. INV-2026" />
+          </div>
+        </div>
+
+        <button type="submit" id="submitBtn">Queue STK Push Requests</button>
+        <div id="notice" class="notice"></div>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="status-bar">
+        <span id="queueStatus">Queue: 0 pending</span>
+        <span id="rateInfo">Rate limit: 20 req/min</span>
+      </div>
+      <div id="logs" class="logs">Waiting for activity...</div>
+    </div>
+  </div>
+
+  <script>
+    const form = document.getElementById('stkForm');
+    const notice = document.getElementById('notice');
+    const logsEl = document.getElementById('logs');
+    const queueStatus = document.getElementById('queueStatus');
+    const submitBtn = document.getElementById('submitBtn');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      notice.textContent = '';
+      submitBtn.disabled = true;
+
+      const raw = document.getElementById('numbers').value;
+      const numbers = raw.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+      const amount = Number(document.getElementById('amount').value);
+      const apiRef = document.getElementById('apiRef').value;
+
+      try {
+        const res = await fetch('/api/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ numbers, amount, apiRef }),
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          notice.textContent = `Error: ${data.error || 'Request failed'}`;
+        } else {
+          notice.textContent = `Batch ${data.batchId}: Queued ${data.queued} numbers (~${data.estimatedSeconds}s total).` +
+            (data.invalidPhones?.length ? ` Skipped invalid: ${data.invalidPhones.join(', ')}` : '');
+        }
+      } catch (err) {
+        notice.textContent = `Network error: ${err.message}`;
+      } finally {
+        submitBtn.disabled = false;
+        refreshStatus();
+      }
+    });
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        queueStatus.textContent = `Queue: ${data.queueLength} pending • ${data.isProcessing ? 'Sending...' : 'Idle'}`;
+
+        if (data.logs.length === 0) return;
+        logsEl.innerHTML = data.logs.map(entry => {
+          const metaStr = entry.meta ? ` | ${JSON.stringify(entry.meta)}` : '';
+          return `<div class="log-${entry.level}">[${entry.timestamp}] [${entry.level}] ${entry.message}${metaStr}</div>`;
+        }).join('');
+      } catch (err) {
+        // Ignore transient polling errors
+      }
+    }
+
+    refreshStatus();
+    setInterval(refreshStatus, 2000);
+  </script>
+</body>
+</html>
